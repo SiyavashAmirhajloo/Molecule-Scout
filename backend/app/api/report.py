@@ -53,6 +53,94 @@ async def get_report(
     return {"payload": json.loads(row.payload_json)}
 
 
+@router.post("/{project_id}/report", response_model=ReportOut)
+async def build_report_from_docking(
+    project_id: int, session: AsyncSession = Depends(get_session)
+) -> dict:
+    """Assemble a report from PERSISTED docking_results.
+
+    The per-stage Dock tab writes docking rows but no PipelineRun, so no report
+    existed after a reload. This builds one from the DB — no re-docking.
+    """
+    from app.models.docking import DockingResult
+    from app.models.pipeline import PipelineRun
+    from app.models.project import Project
+    from app.models.report import Report
+    from app.report.agent import build_report
+
+    project = (
+        await session.execute(select(Project).where(Project.id == project_id))
+    ).scalar_one_or_none()
+    if project is None:
+        raise HTTPException(404, "Project not found")
+    rows = (
+        await session.execute(
+            select(DockingResult).where(DockingResult.project_id == project_id)
+        )
+    ).scalars().all()
+    if not rows:
+        raise HTTPException(422, "No docking results yet — dock candidates first")
+    results = [
+        {
+            "id": r.id,
+            "smiles": r.candidate_smiles,
+            "affinity": r.affinity,
+            "qed": r.qed,
+            "novelty": r.novelty,
+            "rank_score": r.rank_score,
+            "formula_version": r.formula_version,
+            "properties": {},
+        }
+        for r in rows
+    ]
+    results.sort(key=lambda c: -(c["rank_score"] or 0.0))
+    state = {
+        "dock_results": results,
+        "dock_formula": (
+            "rank_score = 0.5 * norm_affinity + 0.3 * QED + 0.2 * novelty"
+        ),
+        "dock_formula_version": rows[0].formula_version,
+        "conditioning": {},
+    }
+    payload = build_report(project_id, 0, state)
+    # Anchor the report to the latest run when one exists (FK is non-nullable).
+    latest_run = (
+        await session.execute(
+            select(PipelineRun)
+            .where(PipelineRun.project_id == project_id)
+            .order_by(PipelineRun.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if latest_run is None:
+        latest_run = PipelineRun(
+            project_id=project_id,
+            route="dock_only",
+            status="success",
+            current_stage="report",
+            state_json=json.dumps(state),
+        )
+        session.add(latest_run)
+        await session.flush()
+    payload["pipeline_run_id"] = latest_run.id
+    existing = await _latest_report(session, project_id)
+    if existing is not None:
+        existing.payload_json = json.dumps(payload)
+        existing.model = str(payload.get("model", "template-fallback"))[:64]
+        existing.pipeline_run_id = latest_run.id
+    else:
+        session.add(
+            Report(
+                project_id=project_id,
+                pipeline_run_id=latest_run.id,
+                payload_json=json.dumps(payload),
+                model=str(payload.get("model", "template-fallback"))[:64],
+            )
+        )
+    await session.commit()
+    return {"payload": payload}
+
+
 @router.get("/{project_id}/report/export.sdf")
 async def export_sdf(
     project_id: int, session: AsyncSession = Depends(get_session)

@@ -50,8 +50,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <Link href="/" className="transition hover:text-lab-text">
                 New project
               </Link>
-              <span className="chip" title="V1–V6 delivered">
-                V6 · docking
+              <span className="chip" title="V1–V8 delivered">
+                V8 · report
               </span>
             </nav>
           </div>

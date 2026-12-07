@@ -1,0 +1,49 @@
+{
+  "project_id": 1,
+  "pipeline_run_id": 1,
+  "generated_at": "2026-11-14T10:59:36.204700+00:00",
+  "model": "template-fallback",
+  "formula": "rank_score = 0.5 * norm_affinity + 0.3 * QED + 0.2 * novelty",
+  "formula_version": "v6-1",
+  "conditioning_summary": {
+    "mode": "retrieval-conditioned",
+    "seed_smiles": "CC(=O)Oc1ccccc1C(=O)O",
+    "similarity": 0.42
+  },
+  "disclaimer": "Generated molecules are not validated drug candidates. This report is a triage aid for a human researcher and requires human/wet-lab verification before any claim about activity is made.",
+  "candidates": [
+    {
+      "smiles": "COc1cc2ncnc(Nc3ccc(F)c(Cl)c3)c2cc1OCCCN1CCOCC1",
+      "rank": 1,
+      "rank_score": 0.86,
+      "affinity": -8.06,
+      "qed": 0.61,
+      "novelty": 0.0,
+      "rationale": "Ranks 1 of 3 in this batch (composite score 0.86). Docking affinity -8.06 kcal/mol \u2014 among the stronger binders here. Drug-likeness (QED) 0.610. Structurally close to a known drug (novelty 0.00), so its behavior is more predictable. Uncertainty remains high: docking is a static estimate and no assay has been run. This result requires human/wet-lab verification and is a triage aid, not a final answer.",
+      "rationale_source": "template-fallback",
+      "verification_note": "requires human/wet-lab verification"
+    },
+    {
+      "smiles": "COCCOC1=C(C=C2C(=C1)C(=NC=N2)NC3=CC=CC(=C3)C#C)OCCOC",
+      "rank": 2,
+      "rank_score": 0.66,
+      "affinity": -7.11,
+      "qed": 0.55,
+      "novelty": 0.0,
+      "rationale": "Ranks 2 of 3 in this batch (composite score 0.66). Docking affinity -7.11 kcal/mol. Drug-likeness (QED) 0.550. Structurally close to a known drug (novelty 0.00), so its behavior is more predictable. Uncertainty remains high: docking is a static estimate and no assay has been run. This result requires human/wet-lab verification and is a triage aid, not a final answer.",
+      "rationale_source": "template-fallback",
+      "verification_note": "requires human/wet-lab verification"
+    },
+    {
+      "smiles": "CC(=O)Oc1ccccc1C(=O)O",
+      "rank": 3,
+      "rank_score": 0.37,
+      "affinity": -5.8,
+      "qed": 0.55,
+      "novelty": 0.0,
+      "rationale": "Ranks 3 of 3 in this batch (composite score 0.37). Docking affinity -5.80 kcal/mol. Drug-likeness (QED) 0.550. Structurally close to a known drug (novelty 0.00), so its behavior is more predictable. Uncertainty remains high: docking is a static estimate and no assay has been run. This result requires human/wet-lab verification and is a triage aid, not a final answer.",
+      "rationale_source": "template-fallback",
+      "verification_note": "requires human/wet-lab verification"
+    }
+  ]
+}

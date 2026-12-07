@@ -1,9 +1,16 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+type ProjectSummary = {
+  id: number;
+  pdb_id: string | null;
+  seed_smiles: string | null;
+  created_at: string;
+};
 
 export default function Home() {
   const router = useRouter();
@@ -11,6 +18,14 @@ export default function Home() {
   const [seedSmiles, setSeedSmiles] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+
+  useEffect(() => {
+    fetch(`${API}/projects`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((d: ProjectSummary[]) => setProjects(d))
+      .catch(() => {});
+  }, []);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -94,6 +109,35 @@ export default function Home() {
           </p>
         )}
       </section>
+
+      {projects.length > 0 && (
+        <section className="mt-8 panel">
+          <h2 className="panel-title">Recent projects</h2>
+          <ul className="mt-3 divide-y divide-lab-line/60">
+            {projects.slice(0, 10).map((p) => (
+              <li key={p.id}>
+                <a
+                  href={`/projects/${p.id}`}
+                  className="flex flex-wrap items-baseline justify-between gap-2 px-1 py-2.5 transition hover:bg-lab-surface"
+                >
+                  <span className="font-mono text-sm">
+                    #{p.id}
+                    {p.pdb_id && (
+                      <span className="ml-2 text-lab-amber">{p.pdb_id}</span>
+                    )}
+                  </span>
+                  <span className="max-w-[60%] truncate font-mono text-xs text-lab-muted">
+                    {p.seed_smiles ?? "no seed"}
+                  </span>
+                  <span className="text-xs text-lab-muted">
+                    {new Date(p.created_at).toLocaleDateString()}
+                  </span>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <section className="mt-8 grid gap-4 sm:grid-cols-3">
         {[

@@ -205,6 +205,10 @@ export default function ProjectPage() {
     useJobPoll<GenerationResult>();
   const [dockJobId, dockStatus, dockResult, dockError, startDock, resetDock] =
     useJobPoll<DockingResult>();
+  const [genNoiseSteps, setGenNoiseSteps] = useState("30");
+  const [dockExhaustiveness, setDockExhaustiveness] = useState("4");
+  const [generatingReport, setGeneratingReport] = useState(false);
+  const [restoredDocking, setRestoredDocking] = useState<DockedRow[] | null>(null);
 
   useEffect(() => {
     fetch(`${API}/projects/${projectId}`)
@@ -216,6 +220,16 @@ export default function ProjectPage() {
       .catch(() => setError("Project not found or the API is unreachable."));
   }, [projectId]);
 
+  // Restore docking results after a reload: the Dock tab reads persisted rows.
+  useEffect(() => {
+    fetch(`${API}/projects/${projectId}/docking`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows: DockedRow[]) => {
+        if (rows.length > 0) setRestoredDocking(rows);
+      })
+      .catch(() => {});
+  }, [projectId]);
+
   // Refresh the project after a slow background step lands.
   const refreshProject = useCallback(() => {
     fetch(`${API}/projects/${projectId}`)
@@ -225,18 +239,32 @@ export default function ProjectPage() {
   }, [projectId]);
 
   // When the dock job finishes, merge the ranks into the table view.
+  // After a reload, fall back to persisted docking rows (no genResult needed).
   const dockRanked = useMemo(() => {
-    if (!dockResult || !genResult) return null;
-    return dockResult.ranked.map((r) => ({
-      canonical_smiles: r.smiles,
-      name: null as string | null,
-      properties: r.properties,
-      docking_id: r.id,
-      affinity: r.affinity,
-      novelty: r.novelty,
-      rank_score: r.rank_score,
-    }));
-  }, [dockResult, genResult]);
+    if (dockResult && genResult) {
+      return dockResult.ranked.map((r) => ({
+        canonical_smiles: r.smiles,
+        name: null as string | null,
+        properties: r.properties,
+        docking_id: r.id,
+        affinity: r.affinity,
+        novelty: r.novelty,
+        rank_score: r.rank_score,
+      }));
+    }
+    if (restoredDocking && !dockResult) {
+      return restoredDocking.map((r) => ({
+        canonical_smiles: r.smiles,
+        name: null as string | null,
+        properties: {},
+        docking_id: r.id,
+        affinity: r.affinity,
+        novelty: r.novelty,
+        rank_score: r.rank_score,
+      }));
+    }
+    return null;
+  }, [dockResult, genResult, restoredDocking]);
 
   async function runGeneration() {
     resetGen();
@@ -244,11 +272,12 @@ export default function ProjectPage() {
     setSelectedPose(null);
     setActionError(null);
     const n = Number(genCount) || 20;
+    const noise = Number(genNoiseSteps) || 30;
     try {
       const r = await fetch(`${API}/projects/${projectId}/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ n }),
+        body: JSON.stringify({ n, noise_steps: noise }),
       });
       if (!r.ok) {
         const d = await r.json().catch(() => null);
@@ -270,11 +299,12 @@ export default function ProjectPage() {
     const smiles = Array.from(
       new Set(genResult.candidates.map((c) => c.smiles).filter(Boolean)),
     ).slice(0, 20);
+    const exh = Number(dockExhaustiveness) || 4;
     try {
       const r = await fetch(`${API}/projects/${projectId}/dock`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ candidate_smiles: smiles }),
+        body: JSON.stringify({ candidate_smiles: smiles, exhaustiveness: exh }),
       });
       if (!r.ok) {
         const d = await r.json().catch(() => null);
@@ -285,6 +315,23 @@ export default function ProjectPage() {
       setStage("dock");
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "Docking failed to start");
+    }
+  }
+
+  async function buildReport() {
+    setGeneratingReport(true);
+    setActionError(null);
+    try {
+      const r = await fetch(`${API}/projects/${projectId}/report`, { method: "POST" });
+      const d = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(d?.detail ?? `HTTP ${r.status}`);
+      setReport(d.payload);
+      setStage("report");
+      loadReportAndShortlist();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Report build failed");
+    } finally {
+      setGeneratingReport(false);
     }
   }
 
@@ -353,12 +400,13 @@ export default function ProjectPage() {
       )}
 
       {/* Pipeline connector */}
-      <ol className="mt-5 flex items-center gap-0 overflow-x-auto" aria-label="Pipeline progress">
+      <ol className="mt-5 flex flex-wrap items-center gap-1.5" aria-label="Pipeline progress">
         {stages.map((s, i) => (
-          <li key={s.key} className="flex flex-1 items-center last:flex-none">
+          <li key={s.key} className="flex items-center">
             <button
               onClick={() => setStage(s.key)}
-              disabled={s.key === "dock" && !genResult}              className={`flex cursor-pointer items-center gap-2 whitespace-nowrap rounded-md px-3 py-2 text-sm font-medium transition ${
+              disabled={s.key === "dock" && !genResult && !restoredDocking}
+              className={`flex cursor-pointer items-center gap-2 whitespace-nowrap rounded-md px-3 py-2 text-sm font-medium transition ${
                 stage === s.key
                   ? "bg-lab-surface text-lab-text"
                   : "text-lab-muted hover:text-lab-text disabled:cursor-not-allowed disabled:opacity-40"
@@ -379,7 +427,7 @@ export default function ProjectPage() {
               {s.label}
             </button>
             {i < stages.length - 1 && (
-              <span className="mx-1 h-px min-w-6 flex-1 bg-lab-line" aria-hidden="true" />
+              <span className="mx-1 h-px w-6 bg-lab-line" aria-hidden="true" />
             )}
           </li>
         ))}
@@ -410,10 +458,12 @@ export default function ProjectPage() {
           )}
           <button
             onClick={runGeneration}
-            disabled={project.results.length === 0}
+            disabled={project.results.length === 0 || (genStatus !== null && genStatus !== "success" && genStatus !== "failure")}
             className="btn-primary mt-4"
           >
-            Generate candidates
+            {(genStatus === "queued" || genStatus === "started") && !genResult
+              ? "Generating…"
+              : "Generate candidates"}
           </button>
           {actionError && (
             <p className="mt-3 text-sm text-lab-danger">{actionError}</p>
@@ -434,9 +484,21 @@ export default function ProjectPage() {
                 className="w-16 rounded border border-lab-line bg-lab-surface px-2 py-1 font-mono text-lab-text"
               />
             </label>
+            <label
+              className="flex items-center gap-2 text-xs text-lab-muted"
+              title="Diffusion denoising steps. 30 = demo default, 100 = full quality."
+            >
+              Noise steps
+              <input
+                value={genNoiseSteps}
+                onChange={(e) => setGenNoiseSteps(e.target.value)}
+                className="w-16 rounded border border-lab-line bg-lab-surface px-2 py-1 font-mono text-lab-text"
+              />
+            </label>
             <button
               onClick={() => runGeneration().catch(() => {})}
-              className="btn-secondary text-xs"
+              disabled={genStatus !== null && genStatus !== "success" && genStatus !== "failure"}
+              className="btn-secondary text-xs disabled:opacity-40"
             >
               Regenerate
             </button>
@@ -481,9 +543,28 @@ export default function ProjectPage() {
                 />
               </div>
               {project.project.pdb_id && (
-                <button onClick={runDocking} className="btn-primary mt-4">
-                  Dock against {project.project.pdb_id}
-                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label
+                    className="flex items-center gap-2 text-xs text-lab-muted"
+                    title="Vina search effort. 4 = demo default, 8 = full quality."
+                  >
+                    Exhaustiveness
+                    <input
+                      value={dockExhaustiveness}
+                      onChange={(e) => setDockExhaustiveness(e.target.value)}
+                      className="w-16 rounded border border-lab-line bg-lab-surface px-2 py-1 font-mono text-lab-text"
+                    />
+                  </label>
+                  <button
+                    onClick={runDocking}
+                    disabled={dockStatus !== null && dockStatus !== "success" && dockStatus !== "failure"}
+                    className="btn-primary mt-4 disabled:opacity-40"
+                  >
+                    {(dockStatus === "queued" || dockStatus === "started") && !dockResult
+                      ? "Docking…"
+                      : `Dock against ${project.project.pdb_id}`}
+                  </button>
+                </div>
               )}
               {actionError && (
                 <p className="mt-3 text-sm text-lab-danger">{actionError}</p>
@@ -522,8 +603,7 @@ export default function ProjectPage() {
               <p className="py-8 text-center text-sm text-lab-muted">
                 {genResult
                   ? "Run docking from the Generate tab."
-                  : "Generate candidates first, then dock them."}
-              </p>
+                  : "Generate candidates first, then dock them."}</p>
             )}
           </section>
 
@@ -571,18 +651,33 @@ export default function ProjectPage() {
           <div className="mb-3 flex flex-wrap items-baseline justify-between gap-3">
             <h2 className="panel-title">Report</h2>
             <div className="flex flex-wrap gap-2">
-              <a
-                href={`${API}/projects/${projectId}/report/export.sdf`}
-                className="btn-secondary text-xs"
+              <button
+                onClick={buildReport}
+                disabled={generatingReport || (!dockRanked && !report)}
+                className="btn-primary text-xs disabled:opacity-40"
               >
-                Export SDF
-              </a>
-              <a
-                href={`${API}/projects/${projectId}/report/export.pdf`}
-                className="btn-secondary text-xs"
-              >
-                Export PDF
-              </a>
+                {generatingReport ? "Building…" : report ? "Rebuild report" : "Generate report"}
+              </button>
+              {report ? (
+                <a
+                  href={`${API}/projects/${projectId}/report/export.sdf`}
+                  className="btn-secondary text-xs"
+                >
+                  Export SDF
+                </a>
+              ) : (
+                <span className="btn-secondary text-xs opacity-40">Export SDF</span>
+              )}
+              {report ? (
+                <a
+                  href={`${API}/projects/${projectId}/report/export.pdf`}
+                  className="btn-secondary text-xs"
+                >
+                  Export PDF
+                </a>
+              ) : (
+                <span className="btn-secondary text-xs opacity-40">Export PDF</span>
+              )}
             </div>
           </div>
 

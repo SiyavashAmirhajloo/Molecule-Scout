@@ -1,5 +1,11 @@
 from app.workers.celery_app import celery
 
+# Parallel Vina subprocesses, and the full-quality search effort default.
+# 4 matches the Celery worker process count on modest hardware; exhaustiveness
+# 8 is Vina's stock value, 4 is the demo knob exposed in the UI.
+DOCK_WORKERS = 4
+DOCK_EXHAUSTIVENESS_DEFAULT = 8
+
 _task_loop = None
 _task_loop_lock = __import__("threading").Lock()
 
@@ -48,13 +54,15 @@ def dock_molecules(
     pdb_id: str,
     smiles_list: list[str],
     seed: int | None = None,
+    exhaustiveness: int = DOCK_EXHAUSTIVENESS_DEFAULT,
 ) -> dict:
     import logging
+    from concurrent.futures import ThreadPoolExecutor
 
     from sqlalchemy import select
 
     from app.agents.properties import compute_properties
-    from app.chem.embeddings import get_embedder, parse_smiles, tanimoto
+    from app.chem.embeddings import get_embedder, max_tanimoto, parse_smiles, to_bitvectors
     from app.db import engine
     from app.docking import (
         FORMULA,
@@ -75,36 +83,38 @@ def dock_molecules(
             rows = (await conn.execute(select(KnownMolecule.fingerprint))).scalars()
             return list(rows.all())
 
-    fps = _run_async(corpus_fps())
+    # Convert the corpus to bit vectors ONCE; each candidate then takes one bulk
+    # Tanimoto call instead of a Python loop over ~3.4k fingerprints.
+    corpus_bvs = to_bitvectors(_run_async(corpus_fps()))
     embedder = get_embedder()
 
     _, center = inspect_receptor(pdb_id)
     receptor_pdbqt = prepare_receptor(pdb_id, center)
-    scored = []
-    for smi in smiles_list:
+
+    def score_one(smi: str) -> dict:
         mol = parse_smiles(smi)
         if mol is None:
-            continue
+            return {}
         props = compute_properties(mol)
         pdbqt = prep_ligand(smi)
         if pdbqt is None:
             log.warning("ligand prep failed, excluded: %s", smi)
-            scored.append(
-                {"smiles": smi, "affinity": None, "pose": None,
-                 "qed": props.qed, "novelty": None,
-                 "properties": props.model_dump()}
-            )
-            continue
-        affinity, pose = dock(pdbqt, receptor_pdbqt, center)
+            return {"smiles": smi, "affinity": None, "pose": None,
+                    "qed": props.qed, "novelty": None,
+                    "properties": props.model_dump()}
+        affinity, pose = dock(
+            pdbqt, receptor_pdbqt, center, exhaustiveness=exhaustiveness
+        )
         if affinity is None:
             log.warning("vina dock failed, excluded: %s", smi)
-        fp = embedder.embed_mol(mol)
-        sims = [tanimoto(fp, c) for c in fps] if fps else [0.0]
-        scored.append(
-            {"smiles": smi, "affinity": affinity, "pose": pose,
-             "qed": props.qed, "novelty": round(1 - max(sims), 4),
-             "properties": props.model_dump()}
-        )
+        best = max_tanimoto(embedder.fingerprint(mol), corpus_bvs)
+        return {"smiles": smi, "affinity": affinity, "pose": pose,
+                "qed": props.qed, "novelty": round(1 - best, 4),
+                "properties": props.model_dump()}
+
+    # Each Vina run is its own subprocess, so candidates are independent work.
+    with ThreadPoolExecutor(max_workers=DOCK_WORKERS) as pool:
+        scored = [s for s in pool.map(score_one, smiles_list) if s]
     ranked = rank_batch(scored)
 
     async def persist() -> list[int]:

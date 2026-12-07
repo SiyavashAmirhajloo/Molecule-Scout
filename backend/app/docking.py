@@ -330,7 +330,11 @@ def dock(
     exhaustiveness: int = 8,
     runner: VinaRunner = _run_subprocess,
 ) -> tuple[float | None, str | None]:
-    """Run Vina. Returns (affinity, pose PDBQT) or (None, None) on any failure."""
+    """Run Vina. Returns (affinity, pose PDBQT) or (None, None) on any failure.
+
+    ``exhaustiveness`` is the search effort: 8 is the full-quality default,
+    4 is a demo speed knob (roughly half the CPU per candidate).
+    """
     import tempfile
 
     with tempfile.TemporaryDirectory() as tmp:
