@@ -103,10 +103,21 @@ def test_generation_reuses_identical_batch_and_restores_project(
     assert task.delay.call_count == 3
 
 
-def test_worker_persists_generation_result(client: TestClient):
+def test_worker_persists_generation_result(client: TestClient, monkeypatch):
     from app.db import SessionLocal
+    from app.generation import graphdit
     from app.models.pipeline import PipelineRun
     from app.workers.tasks import generate_molecules
+
+    # Stub the diffusion backend: the checkpoint is gitignored, so CI has no
+    # model file. This test is about the worker's persistence, not the model.
+    class StubBackend:
+        def generate(self, n, mw_range=None, logp_range=None, seed=None,
+                     seed_smiles=None, noise_steps=100):
+            return ["CCO"] * n
+
+    monkeypatch.setattr(graphdit, "get_backend", lambda: StubBackend())
+    monkeypatch.setattr(graphdit, "checkpoint_id", lambda path="": "test-checkpoint")
 
     project = client.post("/projects", json={"seed_smiles": "CCO"}).json()["project"]
     generate_molecules.run(1, None, None, 42, "CCO", 10, None, project["id"])
