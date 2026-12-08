@@ -3,23 +3,12 @@
 Reuses the existing PipelineRun model so no migration is needed and the
 orchestrator's regenerate/redock seeding picks these runs up for free.
 """
-import asyncio
-import concurrent.futures
 import json
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.pipeline import PipelineRun
-
-
-def _run(coro):
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(asyncio.run, coro).result()
 
 
 async def load_generation(
@@ -92,4 +81,6 @@ def save_generation(project_id: int, gen_key: str, result: dict) -> None:
             session.add(run)
             await session.commit()
 
-    _run(_work())
+    from app.workers.tasks import _run_async
+
+    _run_async(_work())
