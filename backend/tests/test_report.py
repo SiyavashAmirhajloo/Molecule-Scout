@@ -289,3 +289,89 @@ def test_history_shows_prior_runs_and_shortlist_count(client: TestClient):
     assert h["runs"][0]["candidate_count"] == 3
     assert h["runs"][0]["ranked_count"] == 2
     assert h["shortlist_count"] == 1
+
+
+# ── per-stage flow: dock rows -> POST report -> reload restores ──────
+
+
+def test_per_stage_dock_then_report_and_reload(client: TestClient):
+    """Retrieve -> Generate -> Dock (per-stage), then build a report from the
+    persisted docking rows, and confirm a reload of the project page can
+    restore the docked table from GET /projects/{id}/docking."""
+    from app import db
+    from app.models.docking import DockingResult
+
+    project = client.post(
+        "/projects", json={"seed_smiles": ASPIRIN, "pdb_id": "1M17", "limit": 1}
+    ).json()
+    pid = project["project"]["id"]
+
+    import asyncio
+
+    async def _seed_docked():
+        async with db.SessionLocal() as s:
+            for i, (smi, aff, score) in enumerate(
+                [(ASPIRIN, -8.0, 0.86), (IBUPROFEN, -7.0, 0.66)]
+            ):
+                s.add(
+                    DockingResult(
+                        project_id=pid,
+                        candidate_smiles=smi,
+                        affinity=aff,
+                        qed=0.55,
+                        novelty=0.1,
+                        rank_score=score,
+                        formula_version="v6-1",
+                        receptor_pdb_id="1M17",
+                        box_center_x=0.0,
+                        box_center_y=0.0,
+                        box_center_z=0.0,
+                    )
+                )
+            await s.commit()
+
+    asyncio.run(_seed_docked())
+
+    # Reload path: docked rows are recoverable without a generation job.
+    docked = client.get(f"/projects/{pid}/docking")
+    assert docked.status_code == 200
+    rows = docked.json()
+    assert len(rows) == 2
+    assert {r["smiles"] for r in rows} == {ASPIRIN, IBUPROFEN}
+
+    # POST report builds from those rows — no re-docking.
+    built = client.post(f"/projects/{pid}/report")
+    assert built.status_code == 200, built.text
+    payload = built.json()["payload"]
+    assert len(payload["candidates"]) == 2
+    assert payload["candidates"][0]["rank"] == 1
+    assert "requires human/wet-lab verification" in payload["candidates"][0]["rationale"]
+
+    # And it is now readable.
+    got = client.get(f"/projects/{pid}/report")
+    assert got.status_code == 200
+    assert got.json()["payload"]["candidates"][0]["smiles"] == ASPIRIN
+
+    # Exports serve real files, never a JSON error body.
+    sdf = client.get(f"/projects/{pid}/report/export.sdf")
+    assert sdf.status_code == 200 and ASPIRIN in sdf.content.decode()
+    pdf = client.get(f"/projects/{pid}/report/export.pdf")
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+
+
+def test_post_report_requires_docking_rows(client: TestClient):
+    project = client.post("/projects", json={"seed_smiles": ASPIRIN, "limit": 1}).json()
+    pid = project["project"]["id"]
+    r = client.post(f"/projects/{pid}/report")
+    assert r.status_code == 422
+
+
+def test_list_projects_returns_created_projects(client: TestClient):
+    created = client.post("/projects", json={"seed_smiles": ASPIRIN, "limit": 1}).json()
+    pid = created["project"]["id"]
+    r = client.get("/projects")
+    assert r.status_code == 200
+    ids = [p["id"] for p in r.json()]
+    assert pid in ids
+    # Newest first, so a returning user sees the latest project at the top.
+    assert ids == sorted(ids, reverse=True)

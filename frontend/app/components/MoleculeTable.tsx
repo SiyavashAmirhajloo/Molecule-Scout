@@ -21,7 +21,9 @@ export type MoleculeRow = {
   name: string | null;
   similarity?: number;
   citation?: { entry_id: string | null; url: string };
-  properties: Properties;
+  // Restored docking rows have no stored properties; only fresh
+  // retrieval/generation rows are fully computed.
+  properties?: Partial<Properties>;
   docking_id?: number;
   affinity?: number | null;
   novelty?: number | null;
@@ -40,18 +42,31 @@ type SortKey =
   | "rank_score"
   | "affinity";
 
+// Restored docking rows carry no stored properties (docking_results has none),
+// so every property access must tolerate an empty object.
+function prop(row: MoleculeRow, path: "qed" | "sa_score") {
+  return row.properties?.[path] ?? null;
+}
+type LipNumber = Exclude<keyof Properties["lipinski"], "passes">;
+function lipProp(row: MoleculeRow, key: LipNumber) {
+  return row.properties?.lipinski?.[key] ?? null;
+}
+function lipPasses(row: MoleculeRow): boolean | null {
+  return row.properties?.lipinski?.passes ?? null;
+}
+
 function cellValue(row: MoleculeRow, key: SortKey): number {
   switch (key) {
     case "similarity":
       return row.similarity ?? 0;
     case "qed":
-      return row.properties.qed;
+      return prop(row, "qed") ?? Number.NEGATIVE_INFINITY;
     case "sa_score":
-      return row.properties.sa_score;
+      return prop(row, "sa_score") ?? Number.POSITIVE_INFINITY;
     case "molecular_weight":
-      return row.properties.lipinski.molecular_weight;
+      return lipProp(row, "molecular_weight") ?? Number.NEGATIVE_INFINITY;
     case "logp":
-      return row.properties.lipinski.logp;
+      return lipProp(row, "logp") ?? Number.NEGATIVE_INFINITY;
     case "rank_score":
       return row.rank_score ?? 0;
     case "affinity":
@@ -96,10 +111,10 @@ export default function MoleculeTable({
   const visible = useMemo(() => {
     const filtered = rows.filter(
       (r) =>
-        r.properties.qed >= minQed &&
-        r.properties.sa_score <= maxSa &&
-        (!lipinskiOnly || r.properties.lipinski.passes) &&
-        (!painsFreeOnly || r.properties.pains.passes),
+        (prop(r, "qed") ?? 1) >= minQed &&
+        (prop(r, "sa_score") ?? 0) <= maxSa &&
+        (!lipinskiOnly || lipPasses(r) === true) &&
+        (!painsFreeOnly || r.properties?.pains?.passes === true),
     );
     return [...filtered].sort((a, b) =>
       sortDesc
@@ -281,12 +296,12 @@ export default function MoleculeTable({
                 <td className="py-2.5 pr-4 font-mono">
                   {row.similarity !== undefined ? row.similarity.toFixed(4) : "—"}
                 </td>
-                <td className="py-2.5 pr-4 font-mono">{row.properties.qed.toFixed(3)}</td>
-                <td className="py-2.5 pr-4 font-mono">{row.properties.sa_score.toFixed(2)}</td>
+                <td className="py-2.5 pr-4 font-mono">{prop(row, "qed")?.toFixed(3) ?? "—"}</td>
+                <td className="py-2.5 pr-4 font-mono">{prop(row, "sa_score")?.toFixed(2) ?? "—"}</td>
                 <td className="py-2.5 pr-4 font-mono">
-                  {row.properties.lipinski.molecular_weight.toFixed(1)}
+                  {lipProp(row, "molecular_weight")?.toFixed(1) ?? "—"}
                 </td>
-                <td className="py-2.5 pr-4 font-mono">{row.properties.lipinski.logp.toFixed(2)}</td>
+                <td className="py-2.5 pr-4 font-mono">{lipProp(row, "logp")?.toFixed(2) ?? "—"}</td>
                 {hasRanks && (
                   <td className="py-2.5 pr-4 font-mono">
                     {row.affinity !== null && row.affinity !== undefined
@@ -302,10 +317,18 @@ export default function MoleculeTable({
                   </td>
                 )}
                 <td className="py-2.5 pr-4">
-                  <Pass ok={row.properties.lipinski.passes} />
+                  {lipPasses(row) === null ? (
+                    "—"
+                  ) : (
+                    <Pass ok={lipPasses(row) === true} />
+                  )}
                 </td>
                 <td className="py-2.5 pr-4">
-                  <Pass ok={row.properties.pains.passes} />
+                  {row.properties?.pains === undefined ? (
+                    "—"
+                  ) : (
+                    <Pass ok={row.properties.pains.passes} />
+                  )}
                 </td>
                 <td className="py-2.5">
                   {row.citation ? (

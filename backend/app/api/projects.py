@@ -45,6 +45,18 @@ class ProjectResponse(BaseModel):
     message: str | None = None
 
 
+@router.get("", response_model=list[ProjectOut])
+async def list_projects(
+    session: AsyncSession = Depends(get_session),
+) -> list[ProjectOut]:
+    from sqlalchemy import select
+
+    rows = (
+        await session.execute(select(Project).order_by(Project.id.desc()))
+    ).scalars().all()
+    return [ProjectOut.model_validate(r, from_attributes=True) for r in rows]
+
+
 @router.post("", response_model=ProjectResponse)
 async def create_project(
     body: ProjectCreate, session: AsyncSession = Depends(get_session)
@@ -109,12 +121,14 @@ class ProjectGenerateRequest(BaseModel):
     n: int = Field(default=20, ge=1, le=200)
     noise_steps: int = Field(default=100, ge=10, le=500)
     seed: int | None = None
+    force: bool = False  # True = skip cache and always run the diffusion loop
 
 
 class ProjectDockRequest(BaseModel):
     # Docking is hours of CPU per candidate; an unbounded batch is a DoS on our
     # own worker. Per-user rate limiting is V10.
     candidate_smiles: list[str] = Field(min_length=1, max_length=50)
+    exhaustiveness: int = Field(default=8, ge=1, le=32)
 
 
 @router.post("/{project_id}/generate")
@@ -124,6 +138,9 @@ async def generate_from_project(
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     from sqlalchemy import select
+
+    from app.generation.graphdit import generation_key
+    from app.generation.store import load_generation
 
     project = (
         await session.execute(select(Project).where(Project.id == project_id))
@@ -151,10 +168,33 @@ async def generate_from_project(
             "noise_steps": body.noise_steps,
         }
         seed_smiles = None
+
+    gen_key = generation_key(
+        n=body.n, seed=body.seed, seed_smiles=seed_smiles, noise_steps=body.noise_steps
+    )
+    if not body.force:
+        cached = await load_generation(session, project_id, gen_key)
+        if cached is not None:
+            return {"id": None, "status": "success", "cached": True,
+                    "conditioning": conditioning, "result": cached}
+
     result = tasks.generate_molecules.delay(
-        body.n, None, None, body.seed, seed_smiles, body.noise_steps, conditioning
+        body.n, None, None, body.seed, seed_smiles, body.noise_steps, conditioning,
+        project_id,
     )
     return {"id": result.id, "status": "queued", "conditioning": conditioning}
+
+
+@router.get("/{project_id}/generation")
+async def get_latest_generation(
+    project_id: int, session: AsyncSession = Depends(get_session)
+) -> dict:
+    from app.generation.store import load_latest_generation
+
+    result = await load_latest_generation(session, project_id)
+    if result is None:
+        raise HTTPException(404, "No generation result yet")
+    return {"result": result}
 
 
 @router.post("/{project_id}/dock")
@@ -187,7 +227,7 @@ async def dock_candidates(
     except ValueError as e:
         raise HTTPException(422, str(e))
     result = tasks.dock_molecules.delay(
-        project_id, project.pdb_id, body.candidate_smiles
+        project_id, project.pdb_id, body.candidate_smiles, None, body.exhaustiveness
     )
     return {"id": result.id, "status": "queued"}
 

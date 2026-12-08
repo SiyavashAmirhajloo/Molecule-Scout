@@ -36,7 +36,7 @@ def seed_graph(model, seed_smiles: str):
 def forward_noise(model, dense, node_mask, t_int: int):
     from torch_molecule.generator.graph_dit.diffusion import sample_discrete_features
 
-    bs, n = 1, model.max_node
+    bs, n = node_mask.shape
     alpha_bar = model.noise_schedule.get_alpha_bar(t_int=torch.full((bs, 1), t_int))
     qtb = model.transition_model.get_Qt_bar(alpha_bar, model.device)
     joined = torch.cat([dense.X, dense.E.reshape(bs, n, -1)], dim=-1)
@@ -51,9 +51,10 @@ def forward_noise(model, dense, node_mask, t_int: int):
 
 def denoise_from(model, x, e, node_mask, t_int: int):
     t_total = model.timesteps
+    bs = node_mask.shape[0]
     for s_int in reversed(range(t_int)):
-        s = torch.full((1, 1), s_int / t_total)
-        t = torch.full((1, 1), (s_int + 1) / t_total)
+        s = torch.full((bs, 1), s_int / t_total)
+        t = torch.full((bs, 1), (s_int + 1) / t_total)
         out = model.sample_p_zs_given_zt(s, t, x, e, None, node_mask)
         x, e = out.X, out.E
     return out
@@ -62,6 +63,12 @@ def denoise_from(model, x, e, node_mask, t_int: int):
 def generate_seeded(
     model, seed_smiles: str, n: int, noise_steps: int = 100, seed: int | None = None
 ) -> list[str]:
+    """Generate n candidates in ONE batched forward pass.
+
+    Previously each molecule ran the whole noise+denoise loop alone (n separate
+    forwards). Batching is the same math with the seed graph repeated: one
+    model call set instead of n, so CPU sampling is several times faster.
+    """
     from torch_molecule.utils import graph_to_smiles
 
     if seed is not None:
@@ -72,14 +79,18 @@ def generate_seeded(
     dense, node_mask = seed_graph(model, seed_smiles)
     k = int(node_mask.sum())
     decoder = model.dataset_info["atom_decoder"]
+    # Repeat the seed graph across the batch dimension.
+    dense.X = dense.X.repeat(n, 1, 1)
+    dense.E = dense.E.repeat(n, 1, 1, 1)
+    node_mask = node_mask.repeat(n, 1)
     out = []
     with torch.no_grad():
-        for _ in range(n):
-            x, e = forward_noise(model, dense, node_mask, noise_steps)
-            final = denoise_from(model, x, e, node_mask, noise_steps)
-            collapsed = final.mask(node_mask, collapse=True)
+        x, e = forward_noise(model, dense, node_mask, noise_steps)
+        final = denoise_from(model, x, e, node_mask, noise_steps)
+        collapsed = final.mask(node_mask, collapse=True)
+        for i in range(n):
             smiles = graph_to_smiles(
-                [[collapsed.X[0, :k].cpu(), collapsed.E[0, :k, :k].cpu()]], decoder
+                [[collapsed.X[i, :k].cpu(), collapsed.E[i, :k, :k].cpu()]], decoder
             )[0]
             if smiles:
                 out.append(smiles)
