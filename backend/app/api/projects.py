@@ -121,6 +121,7 @@ class ProjectGenerateRequest(BaseModel):
     n: int = Field(default=20, ge=1, le=200)
     noise_steps: int = Field(default=100, ge=10, le=500)
     seed: int | None = None
+    force: bool = False  # True = skip cache and always run the diffusion loop
 
 
 class ProjectDockRequest(BaseModel):
@@ -137,6 +138,9 @@ async def generate_from_project(
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     from sqlalchemy import select
+
+    from app.generation.graphdit import generation_key
+    from app.generation.store import load_generation
 
     project = (
         await session.execute(select(Project).where(Project.id == project_id))
@@ -164,10 +168,33 @@ async def generate_from_project(
             "noise_steps": body.noise_steps,
         }
         seed_smiles = None
+
+    gen_key = generation_key(
+        n=body.n, seed=body.seed, seed_smiles=seed_smiles, noise_steps=body.noise_steps
+    )
+    if not body.force:
+        cached = await load_generation(session, project_id, gen_key)
+        if cached is not None:
+            return {"id": None, "status": "success", "cached": True,
+                    "conditioning": conditioning, "result": cached}
+
     result = tasks.generate_molecules.delay(
-        body.n, None, None, body.seed, seed_smiles, body.noise_steps, conditioning
+        body.n, None, None, body.seed, seed_smiles, body.noise_steps, conditioning,
+        project_id,
     )
     return {"id": result.id, "status": "queued", "conditioning": conditioning}
+
+
+@router.get("/{project_id}/generation")
+async def get_latest_generation(
+    project_id: int, session: AsyncSession = Depends(get_session)
+) -> dict:
+    from app.generation.store import load_latest_generation
+
+    result = await load_latest_generation(session, project_id)
+    if result is None:
+        raise HTTPException(404, "No generation result yet")
+    return {"result": result}
 
 
 @router.post("/{project_id}/dock")

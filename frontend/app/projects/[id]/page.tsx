@@ -105,7 +105,7 @@ type History = {
   has_history: boolean;
 };
 
-function useJobPoll<T>(): [string | null, string | null, T | null, string | null, (id: string) => void, () => void] {
+function useJobPoll<T>(): [string | null, string | null, T | null, string | null, (id: string) => void, () => void, (r: T) => void] {
   const [jobId, setJobId] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [result, setResult] = useState<T | null>(null);
@@ -141,7 +141,7 @@ function useJobPoll<T>(): [string | null, string | null, T | null, string | null
     setError(null);
   }, []);
 
-  return [jobId, status, result, error, start, reset];
+  return [jobId, status, result, error, start, reset, setResult];
 }
 
 export default function ProjectPage() {
@@ -201,7 +201,7 @@ export default function ProjectPage() {
     }
   }
 
-  const [genJobId, genStatus, genResult, genError, startGen, resetGen] =
+  const [genJobId, genStatus, genResult, genError, startGen, resetGen, setGenResult] =
     useJobPoll<GenerationResult>();
   const [dockJobId, dockStatus, dockResult, dockError, startDock, resetDock] =
     useJobPoll<DockingResult>();
@@ -226,6 +226,17 @@ export default function ProjectPage() {
       .then((r) => (r.ok ? r.json() : []))
       .then((rows: DockedRow[]) => {
         if (rows.length > 0) setRestoredDocking(rows);
+      })
+      .catch(() => {});
+  }, [projectId]);
+
+  // Restore the last generated batch after a reload, so returning to a
+  // project does not mean re-running diffusion.
+  useEffect(() => {
+    fetch(`${API}/projects/${projectId}/generation`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { result: GenerationResult } | null) => {
+        if (d?.result) setGenResult(d.result);
       })
       .catch(() => {});
   }, [projectId]);
@@ -266,7 +277,7 @@ export default function ProjectPage() {
     return null;
   }, [dockResult, genResult, restoredDocking]);
 
-  async function runGeneration() {
+  async function runGeneration(force = false) {
     resetGen();
     resetDock();
     setSelectedPose(null);
@@ -277,13 +288,19 @@ export default function ProjectPage() {
       const r = await fetch(`${API}/projects/${projectId}/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ n, noise_steps: noise }),
+        body: JSON.stringify({ n, noise_steps: noise, force }),
       });
       if (!r.ok) {
         const d = await r.json().catch(() => null);
         throw new Error(d?.detail ?? `HTTP ${r.status}`);
       }
-      const { id } = await r.json();
+      const { id, status, result } = await r.json();
+      if (status === "success" && result) {
+        // Identical request already computed — reuse it instead of waiting.
+        setGenResult(result);
+        setStage("generate");
+        return;
+      }
       startGen(id);
       setStage("generate");
     } catch (e) {
@@ -457,7 +474,7 @@ export default function ProjectPage() {
             </p>
           )}
           <button
-            onClick={runGeneration}
+            onClick={() => runGeneration()}
             disabled={project.results.length === 0 || (genStatus !== null && genStatus !== "success" && genStatus !== "failure")}
             className="btn-primary mt-4"
           >
@@ -496,9 +513,10 @@ export default function ProjectPage() {
               />
             </label>
             <button
-              onClick={() => runGeneration().catch(() => {})}
+              onClick={() => runGeneration(true).catch(() => {})}
               disabled={genStatus !== null && genStatus !== "success" && genStatus !== "failure"}
               className="btn-secondary text-xs disabled:opacity-40"
+              title="Always run diffusion from scratch, even if this exact request was already computed"
             >
               Regenerate
             </button>

@@ -185,13 +185,14 @@ def generate_molecules(
     seed_smiles: str | None = None,
     noise_steps: int = 100,
     conditioning: dict | None = None,
+    project_id: int | None = None,
 ) -> dict:
     from sqlalchemy import select
 
     from app.agents.properties import compute_properties
     from app.chem.embeddings import parse_smiles
     from app.generation.evaluate import evaluate
-    from app.generation.graphdit import GraphDiTBackend, checkpoint_id
+    from app.generation.graphdit import checkpoint_id, generation_key, get_backend
     from app.models.molecule import KnownMolecule
 
     async def corpus() -> set[str]:
@@ -201,7 +202,7 @@ def generate_molecules(
             rows = (await conn.execute(select(KnownMolecule.canonical_smiles))).scalars()
             return set(rows.all())
 
-    backend = GraphDiTBackend()
+    backend = get_backend()
     smiles = backend.generate(n, mw_range, logp_range, seed, seed_smiles, noise_steps)
     seed_mol = parse_smiles(seed_smiles) if seed_smiles else None
     metrics = evaluate(smiles, _run_async(corpus()), n, seed_mol)
@@ -211,10 +212,19 @@ def generate_molecules(
         if mol is None:
             continue
         candidates.append({"smiles": s, "properties": compute_properties(mol).model_dump()})
-    return {
+    result = {
         "candidates": candidates,
         "metrics": metrics.model_dump(),
         "checkpoint": f"graphdit-qm9/{checkpoint_id()}",
         "seed": seed,
         "conditioning": conditioning or {"mode": "unconditioned"},
     }
+    if project_id is not None:
+        from app.generation.store import save_generation
+
+        gen_key = generation_key(
+            n=n, seed=seed, seed_smiles=seed_smiles, noise_steps=noise_steps,
+            mw_range=mw_range, logp_range=logp_range,
+        )
+        save_generation(project_id, gen_key, result)
+    return result

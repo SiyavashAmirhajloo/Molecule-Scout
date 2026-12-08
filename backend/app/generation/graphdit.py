@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 
 CHECKPOINT_ENV = "GENERATOR_CHECKPOINT"
@@ -16,6 +17,36 @@ def checkpoint_id(path: str = "") -> str:
             return hashlib.sha256(f.read()).hexdigest()[:12]
     except OSError:
         return "missing"
+
+
+def generation_key(
+    n: int,
+    seed: int | None = None,
+    seed_smiles: str | None = None,
+    noise_steps: int = 100,
+    mw_range: tuple[float, float] | None = None,
+    logp_range: tuple[float, float] | None = None,
+    checkpoint: str = "",
+) -> str:
+    """Identity of a generation request. Two requests with the same key are
+    the same computation, so the second can reuse the first's candidates.
+
+    The key covers the conditioning seed, the sample count, the noise steps,
+    the RNG seed, the property ranges, and the checkpoint — every input that
+    changes the sampled molecules. It deliberately does NOT include the PDB
+    ID: docking target does not change what the diffusion model generates.
+    """
+    payload = {
+        "n": n,
+        "seed": seed,
+        "seed_smiles": seed_smiles,
+        "noise_steps": noise_steps,
+        "mw_range": list(mw_range) if mw_range else None,
+        "logp_range": list(logp_range) if logp_range else None,
+        "checkpoint": checkpoint or checkpoint_id(),
+    }
+    blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(blob.encode()).hexdigest()[:32]
 
 
 class GraphDiTBackend:
@@ -71,3 +102,16 @@ class GraphDiTBackend:
                 kept.append(s)
             return kept
         return smiles
+
+
+_backend_cache: "GraphDiTBackend | None" = None
+
+
+def get_backend() -> "GraphDiTBackend":
+    """Process-wide Graph-DiT backend. Loading the 118 MB checkpoint takes
+    seconds; doing it once per worker process instead of once per task removes
+    that cost from every generation after the first."""
+    global _backend_cache
+    if _backend_cache is None:
+        _backend_cache = GraphDiTBackend()
+    return _backend_cache
